@@ -7,7 +7,7 @@
 		<meta name="apple-mobile-web-app-capable" content="yes">
 		<meta name="apple-mobile-web-app-status-bar-style" content="black">
 		<meta name="theme-color" content="#000000">
-		<title>呪われた地下迷宮 ～Gilded Catacomb～</title>
+		<title>The Elegant Maid and the Curse of Change</title>
 		<style>
 html, body, #canvas {
 	margin: 0;
@@ -64,6 +64,8 @@ body {
 	0%, 25% { transform: rotate(0deg); }
 	60%, 100% { transform: rotate(-90deg); }
 }
+
+@media (pointer: coarse) { #windows-download { display: none; } }
 
 @media (orientation: portrait) and (pointer: coarse) {
 	#rotate { display: flex; }
@@ -168,7 +170,10 @@ body {
 }
 
 #boot-title {
-	font-size: 2.2rem;
+	max-width: calc(100% - 2rem);
+	text-align: center;
+	line-height: 1.5;
+	font-size: min(2.2rem, 6vw);
 	letter-spacing: 0.3em;
 	margin-bottom: 2.2rem;
 }
@@ -206,6 +211,37 @@ body {
 	height: 100%;
 	background: #d8d2bc;
 }
+
+/* what the game is doing just now (small, under the bar): where a start-up that hangs has got to */
+#boot-stage {
+	margin-top: 0.7rem;
+	min-height: 1.2em;
+	font-size: 0.72rem;
+	letter-spacing: 0.04em;
+	opacity: 0.55;
+	font-family: Consolas, 'Courier New', monospace;
+}
+
+/* ?perf=1: every step of the start-up with its time, and the steps of the start-up before this one */
+#boot-log {
+	position: absolute;
+	left: 0.8rem;
+	bottom: 0.8rem;
+	width: min(46rem, calc(100% - 1.6rem));
+	height: 32%;
+	margin: 0;
+	padding: 0.5rem 0.7rem;
+	box-sizing: border-box;
+	overflow: auto;
+	background: rgba(0, 0, 0, 0.55);
+	color: #cfd6c4;
+	font: 11px/1.35 Consolas, 'Courier New', monospace;
+	text-align: left;
+	white-space: pre-wrap;
+	pointer-events: auto;
+	user-select: text;
+	-webkit-user-select: text;
+}
 		</style>
 		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
 <link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
@@ -221,10 +257,11 @@ body {
 		</noscript>
 
 		<div id="boot">
-			<div id="boot-title">呪われた地下迷宮</div>
+			<div id="boot-title">瀟洒な従者と<ruby>変化<rt>へんげ</rt></ruby>の呪い</div>
 			<div id="boot-spin"></div>
 			<div id="boot-text">ダウンロード中…</div>
 			<div id="boot-bar"><div id="boot-fill"></div></div>
+			<div id="boot-stage"></div>
 		</div>
 
 		<div id="rotate">
@@ -240,58 +277,98 @@ body {
 
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":33496588,"index.wasm":39513091},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":40465492,"index.wasm":39513091},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 
-// Language: Japanese when the browser is set to Japanese, English otherwise (?lang=en / ?lang=ja forces one).
-// The game makes the same choice for itself (scripts/lang.gd).
-const SAKUYA_EN = (function () {
-	const q = new URLSearchParams(window.location.search).get('lang');
-	if (q === 'en' || q === 'ja') {
-		return q === 'en';
+// Language of the loading screen: the address (?lang=en|ja|zh-TW|zh-CN|ko), else what was chosen in the game's pause
+// menu last time, else the browser's language. The game makes the same choice for itself (scripts/lang.gd).
+const SAKUYA_TEXTS = {
+	ja: { title: '瀟洒な従者と変化の呪い', ruby: '瀟洒な従者と<ruby>変化<rt>へんげ</rt></ruby>の呪い', download: 'ダウンロード中…', prepare: 'ゲームを準備中…', rotate: '画面を横向きにしてください', html: 'ja' },
+	en: { title: 'The Elegant Maid and the Curse of Change', download: 'Downloading...', prepare: 'Preparing the game...', rotate: 'Turn your screen sideways', html: 'en' },
+	zh_tw: { title: '瀟灑的從者與變化之咒', download: '下載中…', prepare: '遊戲準備中…', rotate: '請將螢幕轉為橫向', html: 'zh-Hant' },
+	zh_cn: { title: '潇洒的从者与变化之咒', download: '下载中…', prepare: '游戏准备中…', rotate: '请将屏幕转为横向', html: 'zh-Hans' },
+	ko: { title: '소쇄한 종자와 변화의 저주', download: '다운로드 중…', prepare: '게임 준비 중…', rotate: '화면을 가로로 돌려 주세요', html: 'ko' },
+};
+function sakuyaLangCode(tag, strict) {
+	const s = String(tag || '').toLowerCase().replace(/-/g, '_');
+	if (SAKUYA_TEXTS[s]) { return s; }
+	if (s.startsWith('ja')) { return 'ja'; }
+	if (s.startsWith('ko')) { return 'ko'; }
+	if (s.startsWith('zh')) { return /tw|hk|mo|hant/.test(s) ? 'zh_tw' : 'zh_cn'; }
+	if (s.startsWith('en')) { return 'en'; }
+	return strict ? '' : 'en';
+}
+const SAKUYA_LANG = (function () {
+	let c = sakuyaLangCode(new URLSearchParams(window.location.search).get('lang'), true);
+	if (!c) {
+		try { c = sakuyaLangCode(window.localStorage.getItem('sakuya_lang'), true); } catch (e) { /* storage not available */ }
 	}
-	try {
-		// what was chosen in the game's pause menu last time
-		const saved = window.localStorage.getItem('sakuya_lang');
-		if (saved === 'en' || saved === 'ja') {
-			return saved === 'en';
-		}
-	} catch (e) { /* storage not available */ }
-	const l = (navigator.languages && navigator.languages[0]) || navigator.language || 'ja';
-	return !l.toLowerCase().startsWith('ja');
+	return c || sakuyaLangCode((navigator.languages && navigator.languages[0]) || navigator.language || 'ja', false);
 }());
-const SAKUYA_TEXT = SAKUYA_EN
-	? { title: 'Gilded Catacomb', download: 'Downloading...', prepare: 'Preparing the game...', rotate: 'Turn your screen sideways' }
-	: { title: '呪われた地下迷宮', download: 'ダウンロード中…', prepare: 'ゲームを準備中…', rotate: '画面を横向きにしてください' };
+let SAKUYA_TEXT = SAKUYA_TEXTS[SAKUYA_LANG];
 (function () {
-	document.documentElement.lang = SAKUYA_EN ? 'en' : 'ja';
-	if (SAKUYA_EN) { document.title = 'Gilded Catacomb'; }
+	document.documentElement.lang = SAKUYA_TEXT.html;
+	document.title = SAKUYA_TEXT.title;
 	const set = (id, text) => { const e = document.getElementById(id); if (e) { e.textContent = text; } };
 	set('boot-title', SAKUYA_TEXT.title);
+	if (SAKUYA_TEXT.ruby) { document.getElementById('boot-title').innerHTML = SAKUYA_TEXT.ruby; }
 	set('boot-text', SAKUYA_TEXT.download);
 	set('rotate-text', SAKUYA_TEXT.rotate);
-	if (SAKUYA_EN) {
-		const b = document.getElementById('boot-title');
-		if (b) { b.style.letterSpacing = '0.12em'; b.style.fontFamily = "Georgia, 'Times New Roman', serif"; }
+	const b = document.getElementById('boot-title');
+	if (b && SAKUYA_LANG === 'en') { b.style.letterSpacing = '0.12em'; b.style.fontFamily = "Georgia, 'Times New Roman', serif"; }
+	if (b && SAKUYA_LANG !== 'en' && SAKUYA_LANG !== 'ja') {
+		b.style.fontFamily = "'Noto Serif CJK TC', 'Noto Serif TC', 'Noto Serif SC', 'Noto Serif KR', 'Songti TC', 'Songti SC', 'PMingLiU', 'SimSun', 'Batang', 'AppleMyungjo', serif";
 	}
 }());
 
 // called by the game when the language is changed in its pause menu
 window.sakuyaLang = function (code) {
-	const en = code === 'en';
-	document.documentElement.lang = en ? 'en' : 'ja';
+	const t = SAKUYA_TEXTS[code];
+	if (!t) { return; }
+	SAKUYA_TEXT = t;
+	document.documentElement.lang = t.html;
+	document.title = t.title;
 	const r = document.getElementById('rotate-text');
-	if (r) { r.textContent = en ? 'Turn your screen sideways' : '画面を横向きにしてください'; }
+	if (r) { r.textContent = t.rotate; }
 };
 
 // called by the game while it prepares (0..1) and when it can be played
-window.sakuyaBoot = function (v) {
+// (two stages: the world is built - sakuyaBuild, the first 35% - then its shaders are compiled - sakuyaBoot)
+function sakuyaBar(v) {
 	const t = document.getElementById('boot-text');
 	const f = document.getElementById('boot-fill');
 	if (t) { t.textContent = SAKUYA_TEXT.prepare + ' ' + Math.round(v * 100) + '%'; }
 	if (f) { f.style.width = (v * 100) + '%'; }
+}
+// Where the start-up is: shown under the bar and kept in the browser's storage step by step, so that after a
+// start-up that hung (and took the console with it) the next one can show how far the last one got (?perf=1).
+const SAKUYA_PERF = new URLSearchParams(window.location.search).get('perf') === '1';
+const sakuyaLines = [];
+(function () {
+	if (!SAKUYA_PERF) { return; }
+	let prev = '';
+	try { prev = window.localStorage.getItem('sakuya_bootlog') || ''; } catch (e) { /* storage not available */ }
+	const box = document.createElement('pre');
+	box.id = 'boot-log';
+	box.textContent = (prev ? '--- the start-up before this one ---\n' + prev + '\n\n' : '') + '--- this start-up ---\n';
+	const boot = document.getElementById('boot');
+	if (boot) { boot.appendChild(box); }
+}());
+window.sakuyaStage = function (text) {
+	const line = (performance.now() / 1000).toFixed(1).padStart(6) + ' s  ' + text;
+	sakuyaLines.push(line);
+	if (sakuyaLines.length > 500) { sakuyaLines.shift(); }
+	try { window.localStorage.setItem('sakuya_bootlog', sakuyaLines.join('\n')); } catch (e) { /* storage not available */ }
+	const s = document.getElementById('boot-stage');
+	if (s) { s.textContent = text; }
+	const box = document.getElementById('boot-log');
+	if (box) { box.textContent += line + '\n'; box.scrollTop = box.scrollHeight; }
 };
+window.sakuyaStage('page opened');
+sakuyaLines.push('         ' + navigator.userAgent.replace(/^Mozilla\/5\.0 /, ''));      // (the log only, not under the bar)
+window.sakuyaBuild = function (v) { sakuyaBar(0.35 * v); };
+window.sakuyaBoot = function (v) { sakuyaBar(0.35 + 0.65 * v); };
 window.sakuyaReady = function () {
 	const b = document.getElementById('boot');
 	if (b) {
@@ -428,6 +505,7 @@ window.sakuyaReady = function () {
 				}
 			},
 		}).then(() => {
+			window.sakuyaStage('engine started');
 			setStatusMode('hidden');
 			const t = document.getElementById('boot-text');
 			if (t) { t.textContent = SAKUYA_TEXT.prepare; }
@@ -435,12 +513,7 @@ window.sakuyaReady = function () {
 	}
 }());
 		</script>
-	<style>
-#windows-download { display:none; position:fixed; right:12px; bottom:12px; z-index:3; padding:8px 12px; border:1px solid #756b4c; border-radius:4px; background:rgba(10,11,16,.82); color:#e5ddc6; font:13px 'Yu Gothic UI',Meiryo,sans-serif; text-decoration:none; }
-@media (pointer:fine) { #windows-download { display:block; } }
-</style>
-<a id="windows-download" href="https://github.com/norimashi/claude_soullike_sakuya/releases/latest" target="_blank" rel="noopener noreferrer">Windows版をダウンロード</a>
-<script>if (typeof SAKUYA_EN !== 'undefined' && SAKUYA_EN) { document.getElementById('windows-download').textContent = 'Download for Windows'; }</script>
+	<a id="windows-download" href="https://github.com/norimashi/claude_soullike_sakuya/releases/latest" target="_blank" rel="noopener noreferrer" style="position:fixed;right:12px;bottom:12px;z-index:3;padding:8px 12px;border:1px solid #756b4c;border-radius:4px;background:rgba(10,11,16,.82);color:#e5ddc6;font:13px 'Yu Gothic UI',Meiryo,sans-serif;text-decoration:none;">Windows版をダウンロード</a>
 </body>
 </html>
 
