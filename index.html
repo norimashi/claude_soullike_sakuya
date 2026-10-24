@@ -242,6 +242,14 @@ body {
 	user-select: text;
 	-webkit-user-select: text;
 }
+/* (pass 170) the browser keeps the sound off until the page is clicked, tapped or a key is pressed - a gamepad's
+   buttons do not count: while the sound is held back, say so */
+#sound-hint {
+	position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 50;
+	padding: 8px 18px; border-radius: 6px; background: rgba(10, 8, 12, 0.82); color: #f3e7c8;
+	border: 1px solid rgba(230, 200, 130, 0.7); font: 15px/1.4 sans-serif; cursor: pointer;
+	display: none; pointer-events: auto; user-select: none;
+}
 		</style>
 		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
 <link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
@@ -269,6 +277,7 @@ body {
 			<div id="rotate-text">画面を横向きにしてください</div>
 		</div>
 
+		<div id="sound-hint"></div>
 		<div id="status">
 			<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.png" alt="">
 			<progress id="status-progress"></progress>
@@ -277,18 +286,95 @@ body {
 
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":40465492,"index.wasm":39513091},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":79032752,"index.wasm":39513091},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
+
+// (pass 170, the user: no sound in the browser) every AudioContext the engine makes is kept here: the browser starts
+// them suspended and lets them run only after a click, a tap or a key - not a gamepad's button. Any of those resumes
+// them all; while one is held back after the game is up, a note at the top says what to do.
+const sakuyaAudio = [];
+(function () {
+	const Orig = window.AudioContext || window.webkitAudioContext;
+	if (!Orig) { return; }
+	window.__sakuyaOrigAudio = Orig;
+	const Wrapped = function (...a) { const c = new Orig(...a); sakuyaAudio.push(c); return c; };
+	Wrapped.prototype = Orig.prototype;
+	window.AudioContext = Wrapped;
+	if (window.webkitAudioContext) { window.webkitAudioContext = Wrapped; }
+	const wake = () => {
+		for (const c of sakuyaAudio) {
+			if (c.state === 'suspended') { c.resume().catch(() => {}); }
+		}
+	};
+	['pointerdown', 'keydown', 'touchend', 'mousedown'].forEach((n) => document.addEventListener(n, wake, { capture: true, passive: true }));
+	setInterval(() => {
+		const h = document.getElementById('sound-hint');
+		if (!h) { return; }
+		const held = document.getElementById('boot') === null && sakuyaAudio.some((c) => c.state === 'suspended');
+		if (held) { h.textContent = SAKUYA_TEXT.sound || SAKUYA_TEXTS.en.sound; }
+		h.style.display = held ? 'block' : 'none';
+	}, 500);
+}());
+
+// (pass 171) ?audio=1: a small panel for finding out why there is no sound - the state of the engine's AudioContext,
+// how many sounds it has started, the browser's audio warnings, and two test beeps (through the game's context and
+// through a fresh one of the page's own)
+(function () {
+	if (new URLSearchParams(window.location.search).get('audio') !== '1') { return; }
+	const Orig = window.__sakuyaOrigAudio || window.AudioContext;
+	let starts = 0;
+	let maxGain = 0;
+	const st = AudioBufferSourceNode.prototype.start;
+	AudioBufferSourceNode.prototype.start = function (...a) { starts++; return st.apply(this, a); };
+	const notes = [];
+	['warn', 'error'].forEach((k) => {
+		const f = console[k].bind(console);
+		console[k] = (...a) => { const s = a.map(String).join(' '); if (/audio|worklet|sound|sample/i.test(s)) { notes.push(k + ': ' + s.slice(0, 160)); if (notes.length > 6) { notes.shift(); } } f(...a); };
+	});
+	window.addEventListener('error', (e) => { notes.push('error: ' + String(e.message).slice(0, 160)); });
+	const box = document.createElement('div');
+	box.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:60;background:rgba(0,0,0,0.85);color:#cfe;font:12px/1.4 monospace;padding:8px;border:1px solid #6a8;max-width:560px;white-space:pre-wrap';
+	const txt = document.createElement('div');
+	const b1 = document.createElement('button');
+	b1.textContent = 'beep (game)';
+	const b2 = document.createElement('button');
+	b2.textContent = 'beep (new context)';
+	[b1, b2].forEach((b) => { b.style.cssText = 'margin:6px 6px 0 0;font:12px sans-serif'; });
+	const beep = (ctx) => {
+		try {
+			if (ctx.state === 'suspended') { ctx.resume(); }
+			const o = ctx.createOscillator();
+			const g = ctx.createGain();
+			g.gain.value = 0.2;
+			o.frequency.value = 660;
+			o.connect(g);
+			g.connect(ctx.destination);
+			o.start();
+			o.stop(ctx.currentTime + 0.4);
+		} catch (e) { notes.push('beep: ' + e); }
+	};
+	b1.onclick = () => { if (sakuyaAudio[0]) { beep(sakuyaAudio[0]); } else { notes.push('no game context yet'); } };
+	b2.onclick = () => { const c = new Orig(); beep(c); };
+	box.appendChild(txt);
+	box.appendChild(b1);
+	box.appendChild(b2);
+	document.addEventListener('DOMContentLoaded', () => document.body.appendChild(box));
+	if (document.body) { document.body.appendChild(box); }
+	setInterval(() => {
+		const cs = sakuyaAudio.map((c, i) => '#' + i + ' ' + c.state + ' ' + c.sampleRate + ' Hz  base ' + (c.baseLatency || 0).toFixed(3) + ' s  out ' + (c.outputLatency || 0).toFixed(3) + ' s  t ' + c.currentTime.toFixed(1));
+		txt.textContent = 'AUDIO  contexts: ' + sakuyaAudio.length + '\n' + cs.join('\n') + '\nsounds started: ' + starts + '\nsecure: ' + window.isSecureContext + '  worklet: ' + (typeof AudioWorkletNode) + '\n' + navigator.userAgent.replace(/^Mozilla\/5\.0 /, '').slice(0, 120) + '\n' + notes.join('\n');
+	}, 500);
+}());
 
 // Language of the loading screen: the address (?lang=en|ja|zh-TW|zh-CN|ko), else what was chosen in the game's pause
 // menu last time, else the browser's language. The game makes the same choice for itself (scripts/lang.gd).
 const SAKUYA_TEXTS = {
-	ja: { title: '瀟洒な従者と変化の呪い', ruby: '瀟洒な従者と<ruby>変化<rt>へんげ</rt></ruby>の呪い', download: 'ダウンロード中…', prepare: 'ゲームを準備中…', rotate: '画面を横向きにしてください', html: 'ja' },
-	en: { title: 'The Elegant Maid and the Curse of Change', download: 'Downloading...', prepare: 'Preparing the game...', rotate: 'Turn your screen sideways', html: 'en' },
-	zh_tw: { title: '瀟灑的從者與變化之咒', download: '下載中…', prepare: '遊戲準備中…', rotate: '請將螢幕轉為橫向', html: 'zh-Hant' },
-	zh_cn: { title: '潇洒的从者与变化之咒', download: '下载中…', prepare: '游戏准备中…', rotate: '请将屏幕转为横向', html: 'zh-Hans' },
-	ko: { title: '소쇄한 종자와 변화의 저주', download: '다운로드 중…', prepare: '게임 준비 중…', rotate: '화면을 가로로 돌려 주세요', html: 'ko' },
+	ja: { title: '瀟洒な従者と変化の呪い', ruby: '瀟洒な従者と<ruby>変化<rt>へんげ</rt></ruby>の呪い', download: 'ダウンロード中…', prepare: 'ゲームを準備中…', rotate: '画面を横向きにしてください', sound: '画面をクリック（タップ）すると音が出ます', html: 'ja' },
+	en: { title: 'The Elegant Maid and the Curse of Change', download: 'Downloading...', prepare: 'Preparing the game...', rotate: 'Turn your screen sideways', sound: 'Click (tap) the screen to turn the sound on', html: 'en' },
+	zh_tw: { title: '瀟灑的從者與變化之咒', download: '下載中…', prepare: '遊戲準備中…', rotate: '請將螢幕轉為橫向', sound: '點擊畫面即可播放聲音', html: 'zh-Hant' },
+	zh_cn: { title: '潇洒的从者与变化之咒', download: '下载中…', prepare: '游戏准备中…', rotate: '请将屏幕转为横向', sound: '点击画面即可播放声音', html: 'zh-Hans' },
+	ko: { title: '소쇄한 종자와 변화의 저주', download: '다운로드 중…', prepare: '게임 준비 중…', rotate: '화면을 가로로 돌려 주세요', sound: '화면을 클릭(탭)하면 소리가 나옵니다', html: 'ko' },
 };
 function sakuyaLangCode(tag, strict) {
 	const s = String(tag || '').toLowerCase().replace(/-/g, '_');
