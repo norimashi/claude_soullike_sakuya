@@ -283,9 +283,9 @@ body {
 			<div id="status-notice"></div>
 		</div>
 
-		<script src="index.js"></script>
+		<script src="index.js?v=9f20e1f39a"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":98908028,"index.wasm":39513091},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":48315848,"index_m.pck":43688648,"index.wasm":35547593},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 // (pass 197) two packs: index.pck has the textures in the PC browsers' format (s3tc), index_m.pck in the phones' (etc2) -
 // a device reads one or the other, so shipping both in one pack was 10 MB of download and memory for nothing.
@@ -301,7 +301,129 @@ const SAKUYA_PCK = (function () {
 	return 'm';
 }());
 if (SAKUYA_PCK === 'm') { GODOT_CONFIG['mainPack'] = 'index_m.pck'; }
+// (pass 449) the big files, unpacked (tools/web/make_web.py writes this). Each lies beside its .gz: the page takes that and unpacks it
+// itself, so the download is the small one whatever the server does (no .gz, or a browser that cannot: the plain file).
+const SAKUYA_SIZES = {"base.pck": 38207240, "base_m.pck": 38207240, "house.pck": 171178548, "house_m.pck": 95336852, "index.pck": 48315848, "index.wasm": 35547593, "index_m.pck": 43688648, "voice.pck": 21933532};
+const sakuyaFetch = window.fetch.bind(window);
+// (pass 449) a big file lies on the server as gzipped pieces of at most 20 MB, name.01.bin, name.02.bin ... (SAKUYA_PARTS: how many): under every
+// host's limit for one file, and a piece that breaks off on the way is fetched again by itself. ?v= : a new build is never mixed with an old one's
+// pieces out of the cache. Without the pieces: name.gz, or the plain file.
+const SAKUYA_PARTS = {"base.pck": 2, "base_m.pck": 2, "house.pck": 8, "house_m.pck": 5, "index.pck": 3, "index.wasm": 1, "index_m.pck": 3, "voice.pck": 1};
+const SAKUYA_VER = '9f20e1f39a';
+function sakuyaParts(name, n) {
+	const url = (i) => name + '.' + String(i).padStart(2, '0') + '.bin' + (SAKUYA_VER ? '?v=' + SAKUYA_VER : '');
+	const ask = {};
+	const get = (i) => {
+		if (!ask[i]) { ask[i] = sakuyaFetch(url(i)); ask[i].catch(() => { /* seen when its turn comes */ }); }
+		return ask[i];
+	};
+	let i = 1, rd = null, given = 0, skip = 0, tries = 0;
+	return new ReadableStream({
+		async pull(c) {
+			for (;;) {
+				try {
+					if (!rd) {
+						const r = await get(i);
+						if (!r.ok || !r.body) { throw new Error(url(i) + ' ' + r.status); }
+						rd = r.body.getReader();
+						skip = given;
+						if (i < n) { get(i + 1); }          // (the next one on its way already)
+					}
+					const x = await rd.read();
+					if (x.done) {
+						rd = null; given = 0; tries = 0; delete ask[i]; i++;
+						if (i > n) { c.close(); return; }
+						continue;
+					}
+					let v = x.value;
+					if (skip > 0) {                             // (fetched again: what was given already is passed over)
+						const k = Math.min(skip, v.length);
+						skip -= k;
+						v = v.subarray(k);
+						if (!v.length) { continue; }
+					}
+					given += v.length;
+					tries = 0;
+					c.enqueue(v);
+					return;
+				} catch (e) {
+					rd = null; delete ask[i];
+					if (++tries > 6) { c.error(e); return; }
+					console.warn('sakuyaParts', String(e), 'again');
+					await new Promise((f) => { setTimeout(f, 700 * tries); });
+				}
+			}
+		},
+	}, { highWaterMark: 2 });
+}
+async function sakuyaGet(name) {
+	const type = { headers: { 'Content-Type': name.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream' } };
+	let r = null;
+	if (window.DecompressionStream && window.ReadableStream) {
+		if (SAKUYA_PARTS[name]) { return new Response(sakuyaParts(name, SAKUYA_PARTS[name]).pipeThrough(new DecompressionStream('gzip')), type); }
+		try {
+			r = await sakuyaFetch(name + '.gz');
+			if (!r.ok || !r.body || /text\/html/.test(r.headers.get('Content-Type') || '')) { r = null; }
+		} catch (e) { r = null; }
+	}
+	if (!r) { return sakuyaFetch(name); }
+	const rd = r.body.getReader();
+	const first = await rd.read();
+	const src = new ReadableStream({
+		start(c) { if (first.value) { c.enqueue(first.value); } if (first.done) { c.close(); } },
+		async pull(c) { const x = await rd.read(); if (x.done) { c.close(); } else { c.enqueue(x.value); } },
+		cancel(e) { return rd.cancel(e); },
+	});
+	// (a server that says Content-Encoding: gzip has had the browser unpack it already)
+	const gz = first.value && first.value.length > 1 && first.value[0] === 0x1f && first.value[1] === 0x8b;
+	return new Response(gz ? src.pipeThrough(new DecompressionStream('gzip')) : src, type);
+}
+window.fetch = function (u, o) {
+	const name = String((u && u.url) || u).split('?')[0].split('/').pop();
+	return SAKUYA_SIZES[name] ? sakuyaGet(name) : sakuyaFetch(u, o);
+};
 const engine = new Engine(GODOT_CONFIG);
+
+// (pass 449) the packs the game asks for while it runs (scripts/web_packs.gd): "ok", "err" (tried again), "none", or how much is there
+const sakuyaPacks = {};
+window.sakuyaPack = function (name) {
+	const file = name + (name !== 'voice' && SAKUYA_PCK === 'm' ? '_m' : '') + '.pck';
+	const size = SAKUYA_SIZES[file];
+	if (!size) { return 'none'; }
+	if (name === 'voice' && document.getElementById('boot')) { return '0'; }        // (not while the game itself is still coming)
+	let p = sakuyaPacks[name];
+	if (!p) {
+		p = { got: 0, state: '' };
+		sakuyaPacks[name] = p;
+		(async () => {
+			for (;;) {
+				try {
+					const r = await sakuyaGet(file);
+					if (!r.ok) { throw new Error(file + ' ' + r.status); }
+					const rd = r.body.getReader();
+					const buf = new Uint8Array(size);
+					p.got = 0;
+					for (;;) {
+						const x = await rd.read();
+						if (x.done) { break; }
+						buf.set(x.value, p.got);
+						p.got += x.value.length;
+					}
+					if (p.got !== size) { throw new Error(file + ' ' + p.got + ' of ' + size); }
+					engine.copyToFS('/sakuya/' + name + '.pck', buf);
+					p.state = 'ok';
+					return;
+				} catch (e) {
+					console.warn('sakuyaPack', e);
+					p.state = 'err';
+					await new Promise((f) => { setTimeout(f, 3000); });
+					p.state = '';
+				}
+			}
+		})();
+	}
+	return p.state || String(p.got / size);
+};
 
 // (pass 170, the user: no sound in the browser) every AudioContext the engine makes is kept here: the browser starts
 // them suspended and lets them run only after a click, a tap or a key - not a gamepad's button. Any of those resumes
@@ -387,6 +509,7 @@ const SAKUYA_TEXTS = {
 	en: { title: 'The Elegant Maid and the Curse of Change', download: 'Downloading...', prepare: 'Preparing the game...', rotate: 'Turn your screen sideways', sound: 'Click (tap) the screen to turn the sound on', html: 'en' },
 	zh_tw: { title: '瀟灑的從者與變化之咒', download: '下載中…', prepare: '遊戲準備中…', rotate: '請將螢幕轉為橫向', sound: '點擊畫面即可播放聲音', html: 'zh-Hant' },
 	zh_cn: { title: '潇洒的从者与变化之咒', download: '下载中…', prepare: '游戏准备中…', rotate: '请将屏幕转为横向', sound: '点击画面即可播放声音', html: 'zh-Hans' },
+	fr: { title: 'La Servante élégante et la Malédiction du changement', download: 'Téléchargement…', prepare: 'Préparation du jeu…', rotate: 'Tournez votre écran à l’horizontale', sound: 'Cliquez (touchez) l’écran pour activer le son', html: 'fr' },
 	ko: { title: '소쇄한 종자와 변화의 저주', download: '다운로드 중…', prepare: '게임 준비 중…', rotate: '화면을 가로로 돌려 주세요', sound: '화면을 클릭(탭)하면 소리가 나옵니다', html: 'ko' },
 };
 function sakuyaLangCode(tag, strict) {
@@ -396,6 +519,7 @@ function sakuyaLangCode(tag, strict) {
 	if (s.startsWith('ko')) { return 'ko'; }
 	if (s.startsWith('zh')) { return /tw|hk|mo|hant/.test(s) ? 'zh_tw' : 'zh_cn'; }
 	if (s.startsWith('en')) { return 'en'; }
+	if (s.startsWith('fr')) { return 'fr'; }
 	return strict ? '' : 'en';
 }
 const SAKUYA_LANG = (function () {
@@ -415,8 +539,8 @@ let SAKUYA_TEXT = SAKUYA_TEXTS[SAKUYA_LANG];
 	set('boot-text', SAKUYA_TEXT.download);
 	set('rotate-text', SAKUYA_TEXT.rotate);
 	const b = document.getElementById('boot-title');
-	if (b && SAKUYA_LANG === 'en') { b.style.letterSpacing = '0.12em'; b.style.fontFamily = "Georgia, 'Times New Roman', serif"; }
-	if (b && SAKUYA_LANG !== 'en' && SAKUYA_LANG !== 'ja') {
+	if (b && (SAKUYA_LANG === 'en' || SAKUYA_LANG === 'fr')) { b.style.letterSpacing = '0.12em'; b.style.fontFamily = "Georgia, 'Times New Roman', serif"; }
+	if (b && SAKUYA_LANG !== 'en' && SAKUYA_LANG !== 'fr' && SAKUYA_LANG !== 'ja') {
 		b.style.fontFamily = "'Noto Serif CJK TC', 'Noto Serif TC', 'Noto Serif SC', 'Noto Serif KR', 'Songti TC', 'Songti SC', 'PMingLiU', 'SimSun', 'Batang', 'AppleMyungjo', serif";
 	}
 }());
@@ -622,7 +746,6 @@ window.sakuyaReady = function () {
 	}
 }());
 		</script>
-
 
 	<a id="windows-download" href="https://github.com/norimashi/claude_soullike_sakuya/releases/latest" target="_blank" rel="noopener noreferrer" style="position:fixed;right:12px;bottom:12px;z-index:3;padding:8px 12px;border:1px solid #756b4c;border-radius:4px;background:rgba(10,11,16,.82);color:#e5ddc6;font:13px 'Yu Gothic UI',Meiryo,sans-serif;text-decoration:none;">Windows版をダウンロード</a>
 </body>
